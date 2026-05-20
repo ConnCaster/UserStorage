@@ -1,6 +1,11 @@
 #include <sys/types.h>
 #include <grp.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <unistd.h>
 
+#include <chrono>
+#include <thread>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -66,6 +71,95 @@ std::optional<std::vector<gid_t>> GetUserGroups(const std::string& username, gid
     return groups;
 }
 
+std::optional<std::string> RunGetentPasswd(uid_t uid, std::chrono::milliseconds timeout) {
+    int pipe_fd[2];
+
+    if (pipe(pipe_fd) == -1) {
+        return std::nullopt;
+    }
+
+    pid_t pid = fork();
+
+    if (pid == -1) {
+        close(pipe_fd[0]);
+        close(pipe_fd[1]);
+        return std::nullopt;
+    }
+
+    if (pid == 0) {
+        close(pipe_fd[0]);
+
+        dup2(pipe_fd[1], STDOUT_FILENO);
+        close(pipe_fd[1]);
+
+        std::string uid_str = std::to_string(uid);
+
+        execlp("getent", "getent", "passwd", uid_str.c_str(), nullptr);
+
+        _exit(127);
+    }
+
+    close(pipe_fd[1]);
+
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+
+    int status = 0;
+
+    while (true) {
+        pid_t result = waitpid(pid, &status, WNOHANG);
+
+        if (result == pid) {
+            break;
+        }
+
+        if (result == -1) {
+            close(pipe_fd[0]);
+            return std::nullopt;
+        }
+
+        if (std::chrono::steady_clock::now() >= deadline) {
+            kill(pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+            close(pipe_fd[0]);
+            return std::nullopt;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        close(pipe_fd[0]);
+        return std::nullopt;
+    }
+
+    std::string output;
+    char buffer[4096];
+
+    while (true) {
+        ssize_t n = read(pipe_fd[0], buffer, sizeof(buffer));
+
+        if (n > 0) {
+            output.append(buffer, static_cast<size_t>(n));
+        } else if (n == 0) {
+            break;
+        } else {
+            close(pipe_fd[0]);
+            return std::nullopt;
+        }
+    }
+
+    close(pipe_fd[0]);
+
+    if (!output.empty() && output.back() == '\n') {
+        output.pop_back();
+    }
+
+    if (output.empty()) {
+        return std::nullopt;
+    }
+
+    return output;
+}
 
 // ===================================================================
 
@@ -264,12 +358,21 @@ public:
     }
 
     std::optional<User> Get(uid_t uid) const override {
-        std::shared_lock lock(mutex_);
-        auto it = users_.find(uid);
-        if (it != users_.end()) {
-            return it->second;
+        {
+            std::shared_lock lock(mutex_);
+            auto it = users_.find(uid);
+            if (it != users_.end()) {
+                return it->second;
+            }
         }
-        return std::nullopt;
+
+        // lock уже отпущен
+        auto passwd_line = RunGetentPasswd(uid, std::chrono::seconds(3));
+        if (!passwd_line) {
+            return std::nullopt;
+        }
+
+        return ParsePasswdLine(passwd_line.value());
     }
 
     UsersList GetList() const override {
