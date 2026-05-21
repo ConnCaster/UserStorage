@@ -1,8 +1,9 @@
 #pragma once
 
+#include <sys/types.h>
+
 #include <chrono>
 #include <string>
-#include <sys/types.h>
 #include <vector>
 
 namespace monitoring {
@@ -153,8 +154,8 @@ struct NetworkEvent : MonitorEvent {
  */
 struct FsEvent : MonitorEvent {
     std::string path;        ///< Путь к файлу/директории.
-    std::string old_path;    ///< Путь к файлу ДО пермещения/переименование
-    std::string new_path;    ///< Путь к файлу ПОСЛЕ пермещения/переименование
+    std::string old_path;    ///< Путь к файлу ДО перемещения/переименование
+    std::string new_path;    ///< Путь к файлу ПОСЛЕ перемещения/переименование
     std::string op;          ///< Имя операции (open, read, write, unlink и т.д.).
     int flags = 0;           ///< Флаги операции (например, флаги open()).
 
